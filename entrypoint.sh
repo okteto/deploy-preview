@@ -11,12 +11,12 @@ log_level=$7
 dependencies=$8
 labels=$9
 
-if [ -z $name ]; then
+if [ -z "$name" ]; then
   echo "Preview environment name is required"
   exit 1
 fi
 
-if [ -z $scope ]; then
+if [ -z "$scope" ]; then
   scope=global
 fi
 
@@ -51,36 +51,46 @@ fi
 
 repository=$GITHUB_REPOSITORY
 
-if [ ! -z $timeout ]; then
-params="${params} --timeout=$timeout"
+# Keep each CLI argument separate, including values containing whitespace.
+set --
+if [ -n "$timeout" ]; then
+  set -- "$@" "--timeout=$timeout"
 fi
 
-variable_params=""
-if [ ! -z "${variables}" ]; then
-  for ARG in $(echo "${variables}" | tr ',' '\n'); do
-    variable_params="${variable_params} --var ${ARG}"
-  done
+while read -r variable; do
+  [ -n "$variable" ] || continue
+  # Strip matching quotes around the value without evaluating its contents.
+  case "$variable" in
+    *=*)
+      value=${variable#*=}
+      case "$value" in
+        \"*\"|\'*\')
+          value=${value#?}
+          variable="${variable%%=*}=${value%?}"
+          ;;
+      esac
+      ;;
+  esac
+  set -- "$@" --var "$variable"
+done <<EOF
+$(printf '%s\n' "$variables" | tr ',' '\n')
+EOF
 
-  params="${params} $variable_params"
+if [ -n "$file" ]; then
+  set -- "$@" --file "$file"
 fi
 
-if [ ! -z "$file" ]; then
-params="${params} --file $file"
-fi
-
-label_params=""
-if [ ! -z "${labels}" ]; then
-  for ARG in $(echo "${labels}" | tr ',' '\n'); do
-    label_params="${label_params} --label ${ARG}"
-  done
-
-  params="${params} $label_params"
-fi
+while read -r label; do
+  [ -n "$label" ] || continue
+  set -- "$@" --label "$label"
+done <<EOF
+$(printf '%s\n' "$labels" | tr ',' '\n')
+EOF
 
 if [ "$dependencies" = "false" ]; then
-  params="${params} --dependencies=false"
+  set -- "$@" --dependencies=false
 elif [ "$dependencies" = "true" ]; then
-  params="${params} --dependencies"
+  set -- "$@" --dependencies
 fi
 
 export OKTETO_DISABLE_SPINNER=1
@@ -90,19 +100,21 @@ elif [ "${GITHUB_EVENT_NAME}" = "repository_dispatch" ]; then
   number=$(jq '[ .client_payload.pull_request.number ][0]' $GITHUB_EVENT_PATH)
 fi
 
-if [ ! -z "$log_level" ]; then
-  log_level="--log-level ${log_level}"
-fi
-
 # https://docs.github.com/en/actions/monitoring-and-troubleshooting-workflows/enabling-debug-logging
 # https://docs.github.com/en/actions/learn-github-actions/variables#default-environment-variables
 if [ "${RUNNER_DEBUG}" = "1" ]; then
-  log_level="--log-level debug"
+  log_level=debug
 fi
 
-echo running: okteto preview deploy $name $log_level --scope $scope --branch="${branch}" --repository="${GITHUB_SERVER_URL}/${repository}" --sourceUrl="${GITHUB_SERVER_URL}/${repository}/pull/${number}" ${params} --wait
+set -- --scope "$scope" "--branch=$branch" "--repository=${GITHUB_SERVER_URL}/${repository}" \
+  "--sourceUrl=${GITHUB_SERVER_URL}/${repository}/pull/${number}" "$@" --wait
+if [ -n "$log_level" ]; then
+  set -- --log-level "$log_level" "$@"
+fi
+
+echo "running: okteto preview deploy $name"
 ret=0
-okteto preview deploy $name $log_level --scope $scope --branch="${branch}" --repository="${GITHUB_SERVER_URL}/${repository}" --sourceUrl="${GITHUB_SERVER_URL}/${repository}/pull/${number}" ${params} --wait || ret=1
+okteto preview deploy "$name" "$@" || ret=1
 
 if [ -z "$number" ] || [ "$number" = "null" ]; then
   echo "No pull-request defined, skipping notification."
